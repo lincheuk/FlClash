@@ -196,6 +196,29 @@ void main() {
       );
     });
 
+    test('completes Bud and the fields Concord reads for it', () {
+      const proxy = 'proxies:\n  - name: b\n';
+      expect(_labels(_complete('$proxy    type: bu|')), contains('bud'));
+      const bud = '$proxy    type: bud\n';
+      for (final key in [
+        'server-key',
+        'user-secret',
+        'appearance',
+        'auth-path',
+        'ack-threshold',
+      ]) {
+        final typed = key.substring(0, 3);
+        expect(_labels(_complete('$bud    $typed|')), contains(key));
+      }
+      expect(_labels(_complete('$bud    appearance: h|')), contains('h3'));
+      expect(_labels(_complete('$bud    appearance: s|')), contains('stealth'));
+      expect(
+        _labels(_complete('$bud    congestion-controller: b|')),
+        containsAll(['bbr', 'brutal']),
+      );
+      expect(_labels(_complete('$bud    quic: b|')), contains('block'));
+    });
+
     test('completes the keys of an item the caret line opens', () {
       final completion = _complete('proxies:\n  - na|');
       expect(_labels(completion).first, 'name');

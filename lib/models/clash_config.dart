@@ -267,6 +267,7 @@ const customProxyTypes = [
   'openvpn',
   'zerotier',
   'easytier',
+  'bud',
 ];
 
 /// The standard methods of sing-shadowsocks2, which mihomo's ss adapter
@@ -527,6 +528,7 @@ extension CustomProxyExt on CustomProxy {
     'sudoku' => const {'server', 'port', 'key'},
     'masque' => const {'server', 'port', 'private-key', 'public-key'},
     'openvpn' => const {'server', 'port', 'ca'},
+    'bud' => const {'server', 'server-key'},
     'zerotier' => const {'network'},
     'socks5' ||
     'http' ||
@@ -594,6 +596,10 @@ extension CustomProxyExt on CustomProxy {
           fields: [.ca, .username, .password],
           account: [.username, .password, .openVpnCert, .openVpnKey],
         ),
+        'bud' => const (
+          fields: [.serverKey, .budUserKey],
+          account: [.budUserKey, .userSecret],
+        ),
         _ => const (fields: [], account: []),
       };
 
@@ -611,14 +617,48 @@ extension CustomProxyExt on CustomProxy {
     ];
   }
 
-  bool _offers(ProxyField field) =>
-      _offersProtocolKey(field) ??
-      _offersTransportKey(field) ??
-      _offersTlsKey(field) ??
-      _offersObfuscationKey(field) ??
-      _offersQuicKey(field) ??
-      _offersConnectionKey(field) ??
-      false;
+  bool _offers(ProxyField field) => type == 'bud'
+      ? _offersBudKey(field)
+      : (_offersProtocolKey(field) ??
+            _offersTransportKey(field) ??
+            _offersTlsKey(field) ??
+            _offersObfuscationKey(field) ??
+            _offersQuicKey(field) ??
+            _offersConnectionKey(field) ??
+            false);
+
+  bool _offersBudKey(ProxyField field) {
+    final h3 = valueOf(ProxyField.budAppearance) == 'h3';
+    return switch (field) {
+      ProxyField.userSecret ||
+      ProxyField.budAppearance ||
+      ProxyField.congestionController ||
+      ProxyField.up ||
+      ProxyField.down ||
+      ProxyField.budQuic ||
+      ProxyField.fastOpen ||
+      ProxyField.budPadding ||
+      ProxyField.recvWindowConn ||
+      ProxyField.recvWindow ||
+      ProxyField.ackThreshold ||
+      ProxyField.handshakeTimeout ||
+      ProxyField.interfaceName ||
+      ProxyField.routingMark ||
+      ProxyField.ipVersion => true,
+      ProxyField.cipher ||
+      ProxyField.zeroRtt ||
+      ProxyField.ports ||
+      ProxyField.hopInterval ||
+      ProxyField.hopSilence => !h3,
+      ProxyField.budAuthPath ||
+      ProxyField.sni ||
+      ProxyField.ca ||
+      ProxyField.caStr ||
+      ProxyField.fingerprint ||
+      ProxyField.skipCertVerify => h3,
+      _ => false,
+    };
+  }
 
   bool? _offersProtocolKey(ProxyField field) => switch (field) {
     ProxyField.cipher ||
@@ -1016,20 +1056,7 @@ extension CustomProxyExt on CustomProxy {
 
   /// The values the core accepts, in the order the form lists them.
   List<String> choicesOf(ProxyField field) => switch (field) {
-    ProxyField.cipher => switch (type) {
-      'ss' => _ssCiphers,
-      'ssr' => _ssrCiphers,
-      'vmess' => const [
-        'auto',
-        'aes-128-gcm',
-        'chacha20-poly1305',
-        'aes-128-cfb',
-        'none',
-        'zero',
-      ],
-      'openvpn' => _openVpnCiphers,
-      _ => const [],
-    },
+    ProxyField.cipher => _cipherChoices,
     ProxyField.protocol => switch (type) {
       'ssr' => const [
         'origin',
@@ -1090,13 +1117,10 @@ extension CustomProxyExt on CustomProxy {
       'wireguard',
     ],
     ProxyField.obfsMode => const ['http', 'tls', 'shadow-tls', 'restls', 'jls'],
-    ProxyField.congestionController => const [
-      'cubic',
-      'new_reno',
-      'bbr',
-      'bbr_meta_v1',
-      'bbr_meta_v2',
-    ],
+    ProxyField.congestionController =>
+      type == 'bud'
+          ? const ['bbr', 'cubic', 'brutal']
+          : const ['cubic', 'new_reno', 'bbr', 'bbr_meta_v1', 'bbr_meta_v2'],
     ProxyField.udpRelayMode => const ['native', 'quic'],
     ProxyField.packetEncoding => const ['xudp', 'packetaddr'],
     ProxyField.xhttpMode => const [
@@ -1122,9 +1146,27 @@ extension CustomProxyExt on CustomProxy {
     ProxyField.compLzo => const ['no', 'yes', 'adaptive'],
     ProxyField.dataCiphersFallback => _openVpnCiphers,
     ProxyField.smuxProtocol => const ['h2mux', 'smux', 'yamux'],
+    ProxyField.budAppearance => const ['stealth', 'h3'],
+    ProxyField.budQuic => const ['auto', 'block', 'tunnel'],
     ProxyField.ipVersion => [
       for (final version in IpVersion.values) version.value,
     ],
+    _ => const [],
+  };
+
+  List<String> get _cipherChoices => switch (type) {
+    'ss' => _ssCiphers,
+    'ssr' => _ssrCiphers,
+    'vmess' => const [
+      'auto',
+      'aes-128-gcm',
+      'chacha20-poly1305',
+      'aes-128-cfb',
+      'none',
+      'zero',
+    ],
+    'bud' => const ['auto', 'aes-128-gcm', 'chacha20-poly1305'],
+    'openvpn' => _openVpnCiphers,
     _ => const [],
   };
 

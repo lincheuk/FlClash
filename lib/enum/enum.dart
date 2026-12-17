@@ -1034,7 +1034,18 @@ enum ProxyField {
   smuxStatistic.extra(['smux', 'statistic'], ProxyFieldKind.toggle),
   smuxBrutal.extra(['smux', 'brutal-opts', 'enabled'], ProxyFieldKind.toggle),
   smuxBrutalUp(['smux', 'brutal-opts', 'up']),
-  smuxBrutalDown(['smux', 'brutal-opts', 'down']);
+  smuxBrutalDown(['smux', 'brutal-opts', 'down']),
+  serverKey(['server-key']),
+  budUserKey(['user-key'], ProxyFieldKind.secret),
+  userSecret.extra(['user-secret'], ProxyFieldKind.secret),
+  caStr.extra(['ca-str'], ProxyFieldKind.certificate),
+  budAppearance.extra(['appearance'], ProxyFieldKind.choice),
+  budAuthPath(['auth-path']),
+  zeroRtt.extra(['zero-rtt'], ProxyFieldKind.toggle),
+  hopSilence.extra(['hop-silence']),
+  budPadding.extra(['padding'], ProxyFieldKind.number),
+  budQuic.extra(['quic'], ProxyFieldKind.choice),
+  ackThreshold.extra(['ack-threshold'], ProxyFieldKind.number);
 
   final List<String> path;
   final ProxyFieldKind kind;

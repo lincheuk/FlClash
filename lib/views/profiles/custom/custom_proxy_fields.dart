@@ -103,6 +103,13 @@ const _protocolTerms = {
   ProxyField.tlsAuth: 'TLS Auth',
   ProxyField.tlsCrypt: 'TLS Crypt',
   ProxyField.tlsCryptV2: 'TLS Crypt v2',
+  ProxyField.caStr: 'CA PEM',
+  ProxyField.budAppearance: 'Appearance',
+  ProxyField.budAuthPath: 'Auth Path',
+  ProxyField.zeroRtt: '0-RTT',
+  ProxyField.hopSilence: 'Hop Silence',
+  ProxyField.budQuic: 'QUIC',
+  ProxyField.ackThreshold: 'ACK Threshold',
 };
 
 extension CustomProxyFieldPresentation on ProxyField {
@@ -267,6 +274,10 @@ extension CustomProxyFieldPresentation on ProxyField {
     ProxyField.smuxPadding => 'smux: ${l.padding}',
     ProxyField.smuxOnlyTcp => 'smux: ${l.tcpOnly}',
     ProxyField.smuxStatistic => 'smux: ${l.statistics}',
+    ProxyField.serverKey => l.publicKey,
+    ProxyField.budUserKey => l.userKey,
+    ProxyField.userSecret => l.secretKey,
+    ProxyField.budPadding => l.padding,
     _ => throw StateError('$name has no label'),
   };
 
@@ -285,6 +296,9 @@ extension CustomProxyFieldPresentation on ProxyField {
     ProxyField.token ||
     ProxyField.hysteriaAuth ||
     ProxyField.userkey ||
+    ProxyField.serverKey ||
+    ProxyField.budUserKey ||
+    ProxyField.userSecret ||
     ProxyField.openVpnCert ||
     ProxyField.openVpnKey ||
     ProxyField.tlsAuth ||
@@ -324,11 +338,15 @@ extension CustomProxyFieldPresentation on ProxyField {
     ProxyField.masqueUri ||
     ProxyField.mkcpSeed ||
     ProxyField.mkcpHeader ||
-    ProxyField.mekyaUrl => ProxyOptionSection.transport,
+    ProxyField.mekyaUrl ||
+    ProxyField.budAppearance ||
+    ProxyField.budAuthPath => ProxyOptionSection.transport,
     ProxyField.tls ||
     ProxyField.sni ||
     ProxyField.servername ||
     ProxyField.alpn ||
+    ProxyField.ca ||
+    ProxyField.caStr ||
     ProxyField.skipCertVerify ||
     ProxyField.disableSni ||
     ProxyField.fingerprint ||
@@ -365,6 +383,7 @@ extension CustomProxyFieldPresentation on ProxyField {
     ProxyField.h2Path ||
     ProxyField.xhttpPath ||
     ProxyField.mekyaUrl ||
+    ProxyField.budAuthPath ||
     ProxyField.pluginPath => TextInputLimits.url,
     _ => switch (kind) {
       ProxyFieldKind.number => TextInputLimits.number,

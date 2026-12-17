@@ -37,6 +37,7 @@ Map<String, ({Set<String> top, Set<String> nested})> _parserFunctions() {
   final functions = <String, ({Set<String> top, Set<String> nested})>{};
   for (final file in const [
     'parse',
+    'parse/bud',
     'parse/gost_relay',
     'parse/masque',
     'parse/naive',
@@ -1146,6 +1147,7 @@ void main() {
       'ssh': ['parse_ssh'],
       'mieru': ['parse_mieru'],
       'masque': ['masque'],
+      'bud': ['bud', 'parse_auth_keys', 'parse_hop_silence'],
       'openvpn': ['openvpn'],
       'rematch': ['rematch'],
       'direct': <String>[],
@@ -1205,6 +1207,7 @@ void main() {
           ProxyField.plugin,
           ProxyField.obfsMode,
           ProxyField.obfs,
+          ProxyField.budAppearance,
         ])
           for (final choice in all.choicesOf(selector))
             if (!unsupported.contains(choice))

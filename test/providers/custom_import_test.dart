@@ -1882,5 +1882,39 @@ proxy-groups:
         ),
       );
     });
+
+    test(
+      'imports bud proxies, recognizes bud://, and keeps secrets distinct',
+      () async {
+        expect(shareLinkSchemes, contains('bud'));
+        final action = container.read(profilesActionProvider.notifier);
+        const serverKey = 'AQEBAQEBAQEBAQEBAQEBAQEBAQEBAQEBAQEBAQEBAQE';
+        const userKey = 'AgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgI';
+        for (final secret in ['0123456789abcdef', 'fedcba9876543210']) {
+          final config = await action.readCustomImport(
+            profileId,
+            utf8.encode('''
+proxies:
+  - {name: Bud, type: bud, server: bud.example, port: 443, server-key: $serverKey, appearance: h3, auth-path: /api/session, user-secret: $secret}
+  - {name: BudStealth, type: bud, server: bud.example, ports: "443,20000-20010", server-key: $serverKey, user-key: $userKey, congestion-controller: brutal, up: 50}
+proxy-groups:
+  - {name: Pick, type: select, proxies: [Bud, BudStealth]}
+'''),
+          );
+          await action.importCustomProfile(profileId, config);
+          await pumpEventQueue();
+        }
+        final proxies = await testDatabase.customProxiesDao.query().get();
+        expect(
+          {
+            for (final proxy in proxies)
+              if (proxy.type == 'bud' &&
+                  proxy.definition['user-secret'] != null)
+                proxy.name: proxy.definition['user-secret'],
+          },
+          {'Bud': '0123456789abcdef', 'Bud-01': 'fedcba9876543210'},
+        );
+      },
+    );
   });
 }
