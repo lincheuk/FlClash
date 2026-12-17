@@ -12,12 +12,13 @@ SELF_URL="${BUD_SCRIPT_URL:-https://raw.githubusercontent.com/lincheuk/FlClash/d
 SERVICE_NAME="rose"
 SERVICE_FILE="/etc/systemd/system/${SERVICE_NAME}.service"
 SYMLINK_PATH="/usr/local/bin/rose"
-HELPER_SYMLINK="/usr/local/bin/rose-bud"
+BUD_SYMLINK="${BUD_SYMLINK_PATH:-/usr/local/bin/bud}"
+HELPER_SYMLINK="${ROSE_BUD_SYMLINK_PATH:-/usr/local/bin/rose-bud}"
 SYSCTL_FILE="/etc/sysctl.d/99-rose-bud.conf"
 MIN_GLIBC_MAJOR=2
 MIN_GLIBC_MINOR=35
 
-ACTION="install"
+ACTION=""
 REPO="${ROSE_REPO:-${DEFAULT_REPO}}"
 SOURCE_REPO="${ROSE_SOURCE_REPO:-${DEFAULT_SOURCE_REPO}}"
 VERSION="${ROSE_VERSION:-}"
@@ -52,19 +53,22 @@ RUN_USER="${ROSE_USER:-}"
 RUN_GROUP="${ROSE_GROUP:-}"
 YES_MODE=0
 HAS_CLI_OPTIONS=0
+HAS_DEPLOY_FLAGS=0
 FORCE_CONFIG=0
+SKIP_BINARY_INSTALL=0
 PURGE=0
 KEEP_CONFIG=0
-NO_ROOT=0
-NO_SYSTEMD=0
-NO_START=0
-NO_FIREWALL=0
-NO_SYSCTL=0
+NO_ROOT="${ROSE_NO_ROOT:-0}"
+NO_SYSTEMD="${ROSE_NO_SYSTEMD:-0}"
+NO_START="${ROSE_NO_START:-0}"
+NO_FIREWALL="${ROSE_NO_FIREWALL:-0}"
+NO_SYSCTL="${ROSE_NO_SYSCTL:-0}"
 SKIP_GLIBC_CHECK=0
 
 ADD_USER_NAME=""
 DEL_USER_NAME=""
 ADD_USER_SEND_MBPS=""
+ORIG_ARGS=()
 
 TMP_DIR=""
 DOWNLOADED_ARCHIVE=""
@@ -117,22 +121,30 @@ need_cmd() {
 
 usage() {
   cat <<'EOF'
-Rose Bud 一键部署脚本（服务端 rose + FlClash 客户端配置生成）
+Rose Bud 一键部署与管理脚本（服务端 rose + FlClash 客户端配置生成）
 
 用法:
+  bud                       直接进入交互式管理面板（在非 root 下将自动调用 sudo）
+  bud [ACTION] [OPTIONS]    直接执行指定子命令
   sudo bash deploy-bud.sh [ACTION] [OPTIONS]
 
 动作 (ACTION):
+  menu | manage | panel    打开交互式管理面板（输入 bud 时的默认交互行为）
   install                  部署或更新 Bud 服务端，生成密钥、服务端 config.json、
-                           FlClash 配置与 bud:// 分享链接（默认动作）
+                           FlClash 配置与 bud:// 分享链接（管道安装时的默认动作）
   upgrade                  install 的别名（保留已有 config.json，除非传 --force-config）
+  update                   更新 rose 服务端二进制与 bud 管理脚本（保留配置）
+  reconfig                 交互式或按参数重新生成密钥与 config.json
   show | link              打印已生成的 bud:// 分享链接与 FlClash YAML 路径（含终端二维码）
-  add-user <name>          向现有 config.json 新增一位 Bud 用户并输出其专属 bud:// 链接
-  del-user <name>          从 config.json 删除指定用户（别名 rm-user，至少保留 1 位用户）
+  users | list-users       列出所有已配置用户及其专属 bud:// 分享链接
+  add-user [name]          向现有 config.json 新增一位 Bud 用户并输出其专属 bud:// 链接
+  del-user [name]          从 config.json 删除指定用户（别名 rm-user，至少保留 1 位用户）
   del-config               停止服务并删除服务端与客户端配置文件/密钥（保留 rose 程序，
                            别名 rm-config / clean-config）
   check                    使用 rose check 校验当前 config.json
   status                   查看 systemd 服务状态
+  start                    启动 rose systemd 服务
+  stop                     停止 rose systemd 服务
   logs                     实时跟踪 rose 服务日志
   restart                  重启 rose 服务
   uninstall                停止服务并卸载 rose（交互下会询问是否删配置；加 --purge 直接全删）
@@ -191,24 +203,23 @@ HTTP/3 外观 (--appearance h3) 选项:
   # 2. 一键部署 Stealth 默认模式（端口 443 + 端口跳跃 20000-20015）
   curl -fsSL https://raw.githubusercontent.com/lincheuk/FlClash/deploy/deploy-bud.sh | sudo bash -s -- install --yes --port 443 --hop-ports 20000-20015
 
-  # 3. 一键部署 Brutal 固定带宽高速模式（100M 下行 / 50M 上行）
-  curl -fsSL https://raw.githubusercontent.com/lincheuk/FlClash/deploy/deploy-bud.sh | sudo bash -s -- install --yes --cc brutal --up-mbps 50 --down-mbps 100
-
-  # 4. 一键部署 HTTP/3 伪装模式（自签证书 + FlClash 自动证书固定 pin）
-  curl -fsSL https://raw.githubusercontent.com/lincheuk/FlClash/deploy/deploy-bud.sh | sudo bash -s -- install --yes --appearance h3 --self-signed --sni cdn.example.com
-
-  # 5. 安装后管理（已注册 rose-bud 命令）
-  sudo rose-bud add-user alice
-  sudo rose-bud del-user alice
-  sudo rose-bud del-config
-  sudo rose-bud purge
+  # 3. 安装后直接输入 bud 进入管理面板，或直接执行子命令：
+  bud                       # 进入交互式管理面板
+  bud show                  # 查看 bud:// 分享链接与二维码
+  bud users                 # 查看全部用户与专属链接
+  bud add-user alice        # 新增用户
+  bud del-user alice        # 删除用户
+  bud reconfig              # 重新配置节点
+  bud update                # 更新 rose 核心与 bud 管理脚本
+  bud del-config            # 清理配置与证书（保留程序）
+  bud purge                 # 彻底卸载
 EOF
 }
 
 parse_args() {
   if [[ $# -gt 0 ]]; then
     case "$1" in
-      install|upgrade|show|link|add-user|del-user|rm-user|del-config|rm-config|clean-config|check|status|logs|restart|uninstall|purge)
+      menu|manage|panel|install|upgrade|update|reconfig|show|link|users|list-users|add-user|del-user|rm-user|del-config|rm-config|clean-config|check|status|start|stop|logs|restart|uninstall|purge)
         ACTION="$1"
         shift
         if [[ "${ACTION}" == "add-user" && $# -gt 0 && "$1" != -* ]]; then
@@ -226,26 +237,26 @@ parse_args() {
     HAS_CLI_OPTIONS=1
     case "$1" in
       -y|--yes) YES_MODE=1; shift ;;
-      --appearance) [[ $# -ge 2 ]] || die "缺少参数: $1"; APPEARANCE="${2,,}"; shift 2 ;;
-      --host) [[ $# -ge 2 ]] || die "缺少参数: $1"; PUBLIC_HOST="$2"; shift 2 ;;
-      -p|--port) [[ $# -ge 2 ]] || die "缺少参数: $1"; PORT="$2"; shift 2 ;;
-      --listen) [[ $# -ge 2 ]] || die "缺少参数: $1"; LISTEN_IP="$2"; shift 2 ;;
-      --hop-ports) [[ $# -ge 2 ]] || die "缺少参数: $1"; HOP_PORTS="$2"; shift 2 ;;
-      --cc|--congestion) [[ $# -ge 2 ]] || die "缺少参数: $1"; CONGESTION="${2,,}"; shift 2 ;;
-      --up-mbps) [[ $# -ge 2 ]] || die "缺少参数: $1"; UP_MBPS="$2"; shift 2 ;;
-      --down-mbps) [[ $# -ge 2 ]] || die "缺少参数: $1"; DOWN_MBPS="$2"; shift 2 ;;
-      --quic) [[ $# -ge 2 ]] || die "缺少参数: $1"; QUIC_POLICY="${2,,}"; shift 2 ;;
-      --cipher) [[ $# -ge 2 ]] || die "缺少参数: $1"; CLIENT_CIPHER="${2,,}"; shift 2 ;;
-      --user-name) [[ $# -ge 2 ]] || die "缺少参数: $1"; USER_NAME="$2"; shift 2 ;;
-      --name) [[ $# -ge 2 ]] || die "缺少参数: $1"; NODE_NAME="$2"; shift 2 ;;
+      --appearance) [[ $# -ge 2 ]] || die "缺少参数: $1"; APPEARANCE="${2,,}"; HAS_DEPLOY_FLAGS=1; shift 2 ;;
+      --host) [[ $# -ge 2 ]] || die "缺少参数: $1"; PUBLIC_HOST="$2"; HAS_DEPLOY_FLAGS=1; shift 2 ;;
+      -p|--port) [[ $# -ge 2 ]] || die "缺少参数: $1"; PORT="$2"; HAS_DEPLOY_FLAGS=1; shift 2 ;;
+      --listen) [[ $# -ge 2 ]] || die "缺少参数: $1"; LISTEN_IP="$2"; HAS_DEPLOY_FLAGS=1; shift 2 ;;
+      --hop-ports) [[ $# -ge 2 ]] || die "缺少参数: $1"; HOP_PORTS="$2"; HAS_DEPLOY_FLAGS=1; shift 2 ;;
+      --cc|--congestion) [[ $# -ge 2 ]] || die "缺少参数: $1"; CONGESTION="${2,,}"; HAS_DEPLOY_FLAGS=1; shift 2 ;;
+      --up-mbps) [[ $# -ge 2 ]] || die "缺少参数: $1"; UP_MBPS="$2"; HAS_DEPLOY_FLAGS=1; shift 2 ;;
+      --down-mbps) [[ $# -ge 2 ]] || die "缺少参数: $1"; DOWN_MBPS="$2"; HAS_DEPLOY_FLAGS=1; shift 2 ;;
+      --quic) [[ $# -ge 2 ]] || die "缺少参数: $1"; QUIC_POLICY="${2,,}"; HAS_DEPLOY_FLAGS=1; shift 2 ;;
+      --cipher) [[ $# -ge 2 ]] || die "缺少参数: $1"; CLIENT_CIPHER="${2,,}"; HAS_DEPLOY_FLAGS=1; shift 2 ;;
+      --user-name) [[ $# -ge 2 ]] || die "缺少参数: $1"; USER_NAME="$2"; HAS_DEPLOY_FLAGS=1; shift 2 ;;
+      --name) [[ $# -ge 2 ]] || die "缺少参数: $1"; NODE_NAME="$2"; HAS_DEPLOY_FLAGS=1; shift 2 ;;
       --send-mbps) [[ $# -ge 2 ]] || die "缺少参数: $1"; ADD_USER_SEND_MBPS="$2"; shift 2 ;;
-      --self-signed) SELF_SIGNED=1; shift ;;
-      --cert) [[ $# -ge 2 ]] || die "缺少参数: $1"; CERT_PATH="$2"; shift 2 ;;
-      --cert-key) [[ $# -ge 2 ]] || die "缺少参数: $1"; CERT_KEY_PATH="$2"; shift 2 ;;
-      --sni) [[ $# -ge 2 ]] || die "缺少参数: $1"; SNI="$2"; shift 2 ;;
-      --site-dir) [[ $# -ge 2 ]] || die "缺少参数: $1"; SITE_DIR="$2"; shift 2 ;;
-      --auth-path) [[ $# -ge 2 ]] || die "缺少参数: $1"; AUTH_PATH="$2"; shift 2 ;;
-      --no-tcp-fallback) TCP_FALLBACK=0; shift ;;
+      --self-signed) SELF_SIGNED=1; HAS_DEPLOY_FLAGS=1; shift ;;
+      --cert) [[ $# -ge 2 ]] || die "缺少参数: $1"; CERT_PATH="$2"; HAS_DEPLOY_FLAGS=1; shift 2 ;;
+      --cert-key) [[ $# -ge 2 ]] || die "缺少参数: $1"; CERT_KEY_PATH="$2"; HAS_DEPLOY_FLAGS=1; shift 2 ;;
+      --sni) [[ $# -ge 2 ]] || die "缺少参数: $1"; SNI="$2"; HAS_DEPLOY_FLAGS=1; shift 2 ;;
+      --site-dir) [[ $# -ge 2 ]] || die "缺少参数: $1"; SITE_DIR="$2"; HAS_DEPLOY_FLAGS=1; shift 2 ;;
+      --auth-path) [[ $# -ge 2 ]] || die "缺少参数: $1"; AUTH_PATH="$2"; HAS_DEPLOY_FLAGS=1; shift 2 ;;
+      --no-tcp-fallback) TCP_FALLBACK=0; HAS_DEPLOY_FLAGS=1; shift ;;
       -d|--dir)
         [[ $# -ge 2 ]] || die "缺少参数: $1"
         INSTALL_DIR="${2%/}"
@@ -273,15 +284,38 @@ parse_args() {
       *) die "未知参数: $1（运行 --help 查看用法）" ;;
     esac
   done
+
+  if [[ -z "${ACTION}" ]]; then
+    local self_base
+    self_base="$(basename -- "${0:-}")"
+    if [[ "${HAS_CLI_OPTIONS}" -eq 0 && ( "${self_base}" == "bud" || "${self_base}" == "rose-bud" ) ]]; then
+      if has_interactive_tty; then
+        ACTION="menu"
+      else
+        usage
+        exit 0
+      fi
+    else
+      ACTION="install"
+    fi
+  fi
 }
 
 require_root_if_needed() {
-  if [[ "${NO_ROOT}" -eq 1 ]]; then
-    return
+  if [[ "${NO_ROOT}" -eq 1 || "$(id -u)" -eq 0 ]]; then
+    return 0
   fi
-  if [[ "$(id -u)" -ne 0 ]]; then
-    die "请使用 root 权限或 sudo 运行此脚本（若仅在用户目录测试，可附加 --no-root --no-systemd）。"
+  local self_base
+  self_base="$(basename -- "${0:-}")"
+  if [[ -f "${0:-}" && "${self_base}" != "bash" && "${self_base}" != "sh" && "${self_base}" != "-bash" ]] && need_cmd sudo && { sudo -n true 2>/dev/null || has_interactive_tty; }; then
+    info "需要管理员权限，正在通过 sudo 提权..."
+    if [[ "${#ORIG_ARGS[@]}" -gt 0 ]]; then
+      exec sudo -- "$0" "${ORIG_ARGS[@]}"
+    else
+      exec sudo -- "$0"
+    fi
   fi
+  die "请使用 root 权限或 sudo 运行此脚本（例如: sudo bud；若仅在用户目录测试，可附加 --no-root --no-systemd）。"
 }
 
 json_escape() {
@@ -1198,26 +1232,47 @@ EOF
 }
 
 install_self_helper() {
+  mkdir -p "${INSTALL_DIR}"
+  if [[ "${NO_ROOT}" -eq 0 ]]; then
+    chown root:root "${INSTALL_DIR}" 2>/dev/null || true
+    chmod 0755 "${INSTALL_DIR}" 2>/dev/null || true
+  fi
+
   local self_base
   self_base="$(basename -- "${0:-}")"
   if [[ -f "${0:-}" && "${self_base}" != "bash" && "${self_base}" != "sh" && "${self_base}" != "-bash" ]]; then
     if [[ "$(realpath -m "$0" 2>/dev/null || echo "$0")" != "$(realpath -m "${HELPER_PATH}" 2>/dev/null || echo "${HELPER_PATH}")" ]]; then
       cp -f "$0" "${HELPER_PATH}.new" && chmod 0755 "${HELPER_PATH}.new" && mv -f "${HELPER_PATH}.new" "${HELPER_PATH}" || true
     fi
-  elif ! [[ -x "${HELPER_PATH}" ]]; then
-    if http_get "${SELF_URL}" "${HELPER_PATH}.new" 2>/dev/null; then
-      chmod 0755 "${HELPER_PATH}.new" && mv -f "${HELPER_PATH}.new" "${HELPER_PATH}"
+  else
+    local tmp_helper="${HELPER_PATH}.new"
+    if http_get "${SELF_URL}" "${tmp_helper}" 2>/dev/null && grep -q '^#!/usr/bin/env bash' "${tmp_helper}" 2>/dev/null; then
+      chmod 0755 "${tmp_helper}" && mv -f "${tmp_helper}" "${HELPER_PATH}"
     else
-      rm -f "${HELPER_PATH}.new"
-      warn "未能从 ${SELF_URL} 缓存本地管理脚本，仍可使用 curl 方式继续管理。"
+      rm -f "${tmp_helper}"
+      if ! [[ -x "${HELPER_PATH}" ]]; then
+        warn "未能从 ${SELF_URL} 缓存本地管理脚本，仍可使用 curl 方式继续管理。"
+      fi
     fi
   fi
 
-  if [[ "${NO_ROOT}" -eq 0 && -x "${HELPER_PATH}" ]]; then
-    chown root:root "${HELPER_PATH}" 2>/dev/null || true
-    mkdir -p "$(dirname "${HELPER_SYMLINK}")"
-    ln -sfn "${HELPER_PATH}" "${HELPER_SYMLINK}"
-    ok "已注册管理命令: ${HELPER_SYMLINK}"
+  if [[ -x "${HELPER_PATH}" ]]; then
+    if [[ "${NO_ROOT}" -eq 0 ]]; then
+      chown root:root "${HELPER_PATH}" 2>/dev/null || true
+    fi
+    if [[ "${NO_ROOT}" -eq 0 || -n "${ROSE_BUD_SYMLINK_PATH:-}" ]]; then
+      mkdir -p "$(dirname "${HELPER_SYMLINK}")"
+      ln -sfn "${HELPER_PATH}" "${HELPER_SYMLINK}"
+    fi
+    if [[ "${NO_ROOT}" -eq 0 || -n "${BUD_SYMLINK_PATH:-}" ]]; then
+      if [[ -e "${BUD_SYMLINK}" && ! -L "${BUD_SYMLINK}" ]] && ! grep -q 'Rose Bud' "${BUD_SYMLINK}" 2>/dev/null; then
+        warn "检测到已存在非本脚本的 ${BUD_SYMLINK}，未覆盖。仍可使用 ${HELPER_SYMLINK} 管理。"
+      else
+        mkdir -p "$(dirname "${BUD_SYMLINK}")"
+        ln -sfn "${HELPER_PATH}" "${BUD_SYMLINK}"
+        ok "已注册快捷管理命令: bud（及别名 rose-bud）—— 直接输入 bud 即可进入管理面板"
+      fi
+    fi
   fi
 }
 
@@ -1248,16 +1303,18 @@ print_connection_summary() {
   fi
 
   printf "%b[后续常用管理命令]%b\n" "${C_YELLOW}" "${C_RESET}"
-  if [[ "${NO_ROOT}" -eq 0 && -x "${HELPER_SYMLINK}" && "${INSTALL_DIR}" == "${DEFAULT_INSTALL_DIR}" ]]; then
-    printf "  查看链接与节点信息 : sudo rose-bud show\n"
-    printf "  新增 / 删除用户    : sudo rose-bud add-user alice | sudo rose-bud del-user alice\n"
-    printf "  清空配置 / 重配    : sudo rose-bud del-config && sudo rose-bud\n"
-    printf "  查看状态 / 日志    : sudo rose-bud status | sudo rose-bud logs\n"
-    printf "  卸载 / 彻底清除    : sudo rose-bud uninstall | sudo rose-bud purge\n"
+  if [[ "${NO_ROOT}" -eq 0 && ( -x "${BUD_SYMLINK}" || -x "${HELPER_SYMLINK}" ) && "${INSTALL_DIR}" == "${DEFAULT_INSTALL_DIR}" ]]; then
+    printf "  进入交互管理面板   : bud\n"
+    printf "  查看链接与节点信息 : bud show | bud users\n"
+    printf "  新增 / 删除用户    : bud add-user alice | bud del-user alice\n"
+    printf "  重新配置 / 更新    : bud reconfig | bud update\n"
+    printf "  查看状态 / 日志    : bud status | bud logs\n"
+    printf "  清空配置 / 彻底卸载: bud del-config | bud purge\n"
   else
     local script_ref="${HELPER_PATH}"
     [[ -x "${script_ref}" ]] || script_ref="deploy-bud.sh"
-    printf "  查看链接与节点信息 : bash %s show -d %s\n" "${script_ref}" "${INSTALL_DIR}"
+    printf "  进入交互管理面板   : bash %s menu -d %s\n" "${script_ref}" "${INSTALL_DIR}"
+    printf "  查看链接与节点信息 : bash %s show -d %s | bash %s users -d %s\n" "${script_ref}" "${INSTALL_DIR}" "${script_ref}" "${INSTALL_DIR}"
     printf "  新增 / 删除用户    : bash %s add-user alice -d %s | bash %s del-user alice -d %s\n" "${script_ref}" "${INSTALL_DIR}" "${script_ref}" "${INSTALL_DIR}"
     printf "  清空配置 / 彻底卸载: bash %s del-config -d %s | bash %s purge -d %s\n" "${script_ref}" "${INSTALL_DIR}" "${script_ref}" "${INSTALL_DIR}"
     printf "  查看服务状态/日志  : sudo systemctl status %s | sudo journalctl -u %s -f\n" "${SERVICE_NAME}" "${SERVICE_NAME}"
@@ -1267,22 +1324,47 @@ print_connection_summary() {
 
 do_install() {
   require_root_if_needed
-  if [[ "${YES_MODE}" -eq 0 && "${HAS_CLI_OPTIONS}" -eq 0 ]] && has_interactive_tty; then
-    run_interactive_wizard
+
+  local need_new_config=1
+  if [[ -f "${CONFIG_FILE}" && "${FORCE_CONFIG}" -eq 0 ]]; then
+    need_new_config=0
   fi
 
-  validate_install_options
-  detect_os_and_arch
-  check_glibc_or_fallback_source
-  detect_run_account
+  if [[ "${need_new_config}" -eq 1 ]]; then
+    if [[ "${YES_MODE}" -eq 0 && ( "${HAS_CLI_OPTIONS}" -eq 0 || ( "${ACTION}" == "reconfig" && "${HAS_DEPLOY_FLAGS}" -eq 0 ) ) ]] && has_interactive_tty; then
+      run_interactive_wizard
+    fi
+    validate_install_options
+  else
+    local ci_port ci_app ci_hop
+    ci_port="$(read_client_kv PORT || true)"
+    ci_app="$(read_client_kv APPEARANCE || true)"
+    ci_hop="$(read_client_kv HOP_PORTS || true)"
+    [[ -n "${ci_port}" ]] && PORT="${ci_port}"
+    [[ -n "${ci_app}" ]] && APPEARANCE="${ci_app}"
+    if grep -q '^HOP_PORTS=' "${CLIENT_INFO_FILE}" 2>/dev/null; then
+      HOP_PORTS="${ci_hop}"
+    fi
+  fi
 
-  TMP_DIR="$(mktemp -d)"
-  install_rose_binary
-  install_self_helper
+  if [[ "${SKIP_BINARY_INSTALL}" -eq 1 && -x "${BIN_PATH}" ]]; then
+    detect_run_account
+    TMP_DIR="$(mktemp -d)"
+    install_self_helper
+    info "复用已有 rose 二进制: ${BIN_PATH}"
+  else
+    detect_os_and_arch
+    check_glibc_or_fallback_source
+    detect_run_account
+
+    TMP_DIR="$(mktemp -d)"
+    install_rose_binary
+    install_self_helper
+  fi
 
   local share_link=""
-  if [[ -f "${CONFIG_FILE}" && "${FORCE_CONFIG}" -eq 0 ]]; then
-    info "检测到已有配置文件 ${CONFIG_FILE}，跳过重新生成配置（如需重建可传 --force-config）。"
+  if [[ "${need_new_config}" -eq 0 ]]; then
+    info "检测到已有配置文件 ${CONFIG_FILE}，跳过重新生成配置（如需重建可传 --force-config 或运行 bud reconfig）。"
     "${BIN_PATH}" check -m standalone -c "${CONFIG_FILE}"
   else
     local keygen_out
@@ -1326,8 +1408,64 @@ do_install() {
   fi
 }
 
+do_reconfig() {
+  require_root_if_needed
+  if [[ -f "${CONFIG_FILE}" && "${YES_MODE}" -eq 0 && "${FORCE_CONFIG}" -eq 0 ]] && has_interactive_tty; then
+    local ans
+    ans="$(prompt_default "重新配置将生成新密钥并覆盖现有 ${CONFIG_FILE}（旧分享链接将失效），确认继续? (y/n)" "n")"
+    if [[ "${ans,,}" != y* ]]; then
+      info "已取消重新配置。"
+      return 0
+    fi
+  fi
+  ACTION="reconfig"
+  FORCE_CONFIG=1
+  if [[ -x "${BIN_PATH}" && -z "${LOCAL_FILE}" && -z "${VERSION}" && "${FROM_SOURCE}" -eq 0 ]]; then
+    SKIP_BINARY_INSTALL=1
+  fi
+  do_install
+}
+
+do_update() {
+  require_root_if_needed
+  if [[ "${FORCE_CONFIG}" -eq 1 ]]; then
+    do_install
+    return
+  fi
+
+  TMP_DIR="$(mktemp -d)"
+  local updated_helper="${TMP_DIR}/deploy-bud.sh.update"
+  if http_get "${SELF_URL}" "${updated_helper}" 2>/dev/null && grep -q '^#!/usr/bin/env bash' "${updated_helper}" 2>/dev/null && bash -n "${updated_helper}" 2>/dev/null; then
+    mkdir -p "${INSTALL_DIR}"
+    chmod 0755 "${updated_helper}"
+    if [[ "${NO_ROOT}" -eq 0 ]]; then
+      chown root:root "${updated_helper}" 2>/dev/null || true
+    fi
+    mv -f "${updated_helper}" "${HELPER_PATH}"
+    ok "已更新本地管理脚本: ${HELPER_PATH}"
+  else
+    warn "未能从 ${SELF_URL} 拉取最新管理脚本，保留当前脚本继续更新核心。"
+  fi
+
+  detect_os_and_arch
+  check_glibc_or_fallback_source
+  detect_run_account
+  install_rose_binary
+  install_self_helper
+
+  if [[ -f "${CONFIG_FILE}" ]]; then
+    "${BIN_PATH}" check -m standalone -c "${CONFIG_FILE}"
+    ok "现有配置校验通过: ${CONFIG_FILE}"
+    if [[ "${NO_SYSTEMD}" -eq 0 && "${NO_ROOT}" -eq 0 ]] && has_systemd && systemctl is-active --quiet "${SERVICE_NAME}" 2>/dev/null; then
+      systemctl restart "${SERVICE_NAME}"
+      ok "已重启 ${SERVICE_NAME} 服务使新版核心生效。"
+    fi
+  fi
+}
+
 do_show() {
-  [[ -f "${CLIENT_INFO_FILE}" ]] || die "未找到连接信息文件: ${CLIENT_INFO_FILE}（是否使用了非默认 -d 目录？）"
+  require_root_if_needed
+  [[ -f "${CLIENT_INFO_FILE}" ]] || die "未找到连接信息文件: ${CLIENT_INFO_FILE}（是否使用了非默认 -d 目录，或尚未部署配置？）"
   cat "${CLIENT_INFO_FILE}"
   local link_line
   link_line="$(grep -m1 '^SHARE_LINK=' "${CLIENT_INFO_FILE}" | cut -d'=' -f2- || true)"
@@ -1347,13 +1485,167 @@ extract_privkey_from_config() {
   awk -F'"' '/"type"[[:space:]]*:[[:space:]]*"bud"/{in_bud=1} in_bud && /"private_key"[[:space:]]*:/{print $4; exit}' "${CONFIG_FILE}"
 }
 
+list_bud_users_tsv() {
+  [[ -f "${CONFIG_FILE}" ]] || return 0
+  awk '
+    function extract_field(obj, key,   pat, s, i, n, ch, nxt, out) {
+      pat = "\"" key "\"[[:space:]]*:[[:space:]]*\""
+      if (!match(obj, pat)) return ""
+      s = substr(obj, RSTART + RLENGTH)
+      out = ""
+      n = length(s)
+      for (i = 1; i <= n; i++) {
+        ch = substr(s, i, 1)
+        if (ch == "\\") {
+          nxt = substr(s, i + 1, 1)
+          if (nxt == "n") out = out "\n"
+          else if (nxt == "t") out = out "\t"
+          else if (nxt == "r") out = out "\r"
+          else out = out nxt
+          i++
+        } else if (ch == "\"") {
+          return out
+        } else {
+          out = out ch
+        }
+      }
+      return ""
+    }
+    BEGIN { in_bud = 0; in_users = 0; obj = ""; in_obj = 0 }
+    /"type"[[:space:]]*:[[:space:]]*"bud"/ { in_bud = 1 }
+    {
+      if (in_bud && !in_users && $0 ~ /"users"[[:space:]]*:[[:space:]]*\[/) {
+        in_users = 1
+        line = $0
+        sub(/^.*"users"[[:space:]]*:[[:space:]]*\[/, "", line)
+        if (line ~ /\][[:space:]]*,?[[:space:]]*$/) {
+          sub(/\][[:space:]]*,?[[:space:]]*$/, "", line)
+          if (line ~ /\{/) {
+            n = split(line, parts, /\}/)
+            for (j = 1; j <= n; j++) {
+              if (parts[j] ~ /\{/) {
+                u = extract_field(parts[j] "}", "name")
+                k = extract_field(parts[j] "}", "key")
+                if (u != "" || k != "") printf "%s\t%s\n", u, k
+              }
+            }
+          }
+          in_users = 0
+          in_bud = 0
+          next
+        }
+        next
+      }
+      if (in_users) {
+        if ($0 ~ /^[[:space:]]*\][[:space:]]*,?[[:space:]]*$/) {
+          if (in_obj) {
+            u = extract_field(obj, "name")
+            k = extract_field(obj, "key")
+            if (u != "" || k != "") printf "%s\t%s\n", u, k
+            obj = ""
+            in_obj = 0
+          }
+          in_users = 0
+          in_bud = 0
+          next
+        }
+        if ($0 ~ /\{/) {
+          if (in_obj && obj ~ /\}/) {
+            u = extract_field(obj, "name")
+            k = extract_field(obj, "key")
+            if (u != "" || k != "") printf "%s\t%s\n", u, k
+            obj = ""
+          }
+          in_obj = 1
+        }
+        if (in_obj) {
+          obj = obj " " $0
+          if ($0 ~ /\}/) {
+            u = extract_field(obj, "name")
+            k = extract_field(obj, "key")
+            if (u != "" || k != "") printf "%s\t%s\n", u, k
+            obj = ""
+            in_obj = 0
+          }
+        }
+        next
+      }
+    }
+  ' "${CONFIG_FILE}"
+}
+
+do_users() {
+  require_root_if_needed
+  [[ -f "${CONFIG_FILE}" ]] || die "找不到配置文件: ${CONFIG_FILE}"
+
+  local host port hop_ports appearance cc up_m down_m quic cipher auth_path sni pin base_name pub_key priv_key
+  host="$(read_client_kv HOST || true)"
+  port="$(read_client_kv PORT || true)"
+  hop_ports="$(read_client_kv HOP_PORTS || true)"
+  appearance="$(read_client_kv APPEARANCE || true)"
+  cc="$(read_client_kv CONGESTION || true)"
+  up_m="$(read_client_kv UP_MBPS || true)"
+  down_m="$(read_client_kv DOWN_MBPS || true)"
+  quic="$(read_client_kv QUIC || true)"
+  cipher="$(read_client_kv CIPHER || true)"
+  auth_path="$(read_client_kv AUTH_PATH || true)"
+  sni="$(read_client_kv SNI || true)"
+  pin="$(read_client_kv CERT_PIN || true)"
+  base_name="$(read_client_kv NODE_NAME || true)"
+  pub_key="$(read_client_kv SERVER_PUBLIC_KEY || true)"
+
+  if [[ -z "${port}" ]]; then
+    port="$(awk '/"type"[[:space:]]*:[[:space:]]*"bud"/{in_bud=1} in_bud && /"port"[[:space:]]*:/{gsub(/[^0-9]/, "", $2); print $2; exit}' FS=':' "${CONFIG_FILE}" || true)"
+  fi
+  if [[ -z "${pub_key}" && -x "${BIN_PATH}" ]]; then
+    priv_key="$(extract_privkey_from_config || true)"
+    [[ -n "${priv_key}" ]] && pub_key="$("${BIN_PATH}" bud pubkey "${priv_key}" | tr -d '[:space:]' || true)"
+  fi
+
+  local count=0 u_name u_key node_label link
+  printf "\n%b[当前 Bud 用户列表]%b (%s)\n" "${C_CYAN}${C_BOLD}" "${C_RESET}" "${CONFIG_FILE}"
+  while IFS=$'\t' read -r u_name u_key; do
+    [[ -n "${u_name}" ]] || continue
+    count=$((count + 1))
+    printf "  %d) %s\n" "${count}" "${u_name}"
+    if [[ -n "${host}" && -n "${port}" && -n "${pub_key}" && -n "${u_key}" ]]; then
+      if [[ "${count}" -eq 1 ]]; then
+        node_label="${base_name:-bud-${host}}"
+      else
+        node_label="${base_name:-bud}-${u_name}"
+      fi
+      link="$(build_bud_share_link \
+        "$(format_host_for_url "${host}")" \
+        "${port}" "${hop_ports}" "${pub_key}" "${u_key}" \
+        "${appearance:-stealth}" "${cc:-bbr}" "${up_m}" "${down_m}" \
+        "${quic:-auto}" "${cipher}" "${auth_path}" "${sni}" "${pin}" \
+        "${node_label}")"
+      printf "     %s\n" "${link}"
+    elif [[ -n "${u_key}" ]]; then
+      printf "     key: %s\n" "${u_key}"
+    fi
+  done < <(list_bud_users_tsv || true)
+
+  if [[ "${count}" -eq 0 ]]; then
+    warn "未在 ${CONFIG_FILE} 中找到任何 Bud 用户。"
+  else
+    printf "\n共 %d 位用户。\n\n" "${count}"
+  fi
+}
+
 do_add_user() {
   require_root_if_needed
-  local script_ref="$0"
-  [[ -f "${script_ref}" ]] || script_ref="deploy-bud.sh"
-  [[ -n "${ADD_USER_NAME}" ]] || die "请指定用户名，例如: sudo bash ${script_ref} add-user alice"
   [[ -x "${BIN_PATH}" ]] || die "找不到 rose 二进制: ${BIN_PATH}"
   [[ -f "${CONFIG_FILE}" ]] || die "找不到配置文件: ${CONFIG_FILE}"
+
+  if [[ -z "${ADD_USER_NAME}" ]] && has_interactive_tty; then
+    ADD_USER_NAME="$(prompt_default "请输入要新增的用户名（直接回车取消）" "")"
+    if [[ -z "${ADD_USER_NAME}" ]]; then
+      info "已取消新增用户。"
+      return 0
+    fi
+  fi
+  [[ -n "${ADD_USER_NAME}" ]] || die "请指定用户名，例如: sudo bud add-user alice"
 
   if grep -Eq "\"name\"[[:space:]]*:[[:space:]]*\"$(json_escape "${ADD_USER_NAME}")\"" "${CONFIG_FILE}"; then
     die "用户 '${ADD_USER_NAME}' 已存在于 ${CONFIG_FILE}"
@@ -1477,11 +1769,38 @@ do_add_user() {
 
 do_del_user() {
   require_root_if_needed
-  local helper_hint="sudo rose-bud"
+  local helper_hint="sudo bud"
   [[ "${NO_ROOT}" -eq 1 ]] && helper_hint="bash ${HELPER_PATH}"
-  [[ -n "${DEL_USER_NAME}" ]] || die "请指定要删除的用户名，例如: ${helper_hint} del-user alice"
   [[ -x "${BIN_PATH}" ]] || die "找不到 rose 二进制: ${BIN_PATH}"
   [[ -f "${CONFIG_FILE}" ]] || die "找不到配置文件: ${CONFIG_FILE}"
+
+  if [[ -z "${DEL_USER_NAME}" ]] && has_interactive_tty; then
+    local -a user_names=()
+    local u_name _u_key idx=0 sel=""
+    while IFS=$'\t' read -r u_name _u_key; do
+      [[ -n "${u_name}" ]] && user_names+=("${u_name}")
+    done < <(list_bud_users_tsv || true)
+
+    if [[ "${#user_names[@]}" -le 1 ]]; then
+      die "至少需保留 1 位用户（${CONFIG_FILE} 当前仅剩 '${user_names[0]:-none}'）。如需清空所有配置请运行 ${helper_hint} del-config，彻底卸载删除请运行 ${helper_hint} purge。"
+    fi
+
+    printf "\n当前已配置的用户:\n"
+    for (( idx = 0; idx < ${#user_names[@]}; idx++ )); do
+      printf "  %d) %s\n" "$((idx + 1))" "${user_names[idx]}"
+    done
+    sel="$(prompt_default "请输入要删除的用户编号或用户名（直接回车取消）" "")"
+    if [[ -z "${sel}" ]]; then
+      info "已取消删除用户。"
+      return 0
+    fi
+    if [[ "${sel}" =~ ^[0-9]+$ ]] && (( 10#${sel} >= 1 && 10#${sel} <= ${#user_names[@]} )); then
+      DEL_USER_NAME="${user_names[$((10#${sel} - 1))]}"
+    else
+      DEL_USER_NAME="${sel}"
+    fi
+  fi
+  [[ -n "${DEL_USER_NAME}" ]] || die "请指定要删除的用户名，例如: ${helper_hint} del-user alice"
 
   TMP_DIR="$(mktemp -d)"
   local new_cfg="${TMP_DIR}/config.json.deluser"
@@ -1607,23 +1926,49 @@ do_del_config() {
 
   rm -f "${CONFIG_FILE}" "${CONFIG_FILE}.new" "${FLCLASH_YAML}" "${CLIENT_INFO_FILE}"
   rm -rf "${DEFAULT_CERT_DIR}" "${DEFAULT_SITE_DIR}"
-  ok "已清除 ${INSTALL_DIR} 下的所有配置文件、客户端配置与自签证书（rose 二进制与 rose-bud 命令已保留）。"
-  info "如需重新部署配置，运行: sudo rose-bud"
+  ok "已清除 ${INSTALL_DIR} 下的所有配置文件、客户端配置与自签证书（rose 二进制与 bud 命令已保留）。"
+  info "如需重新部署配置，运行: bud reconfig（或直接输入 bud 进入管理面板）"
 }
 
 do_check() {
+  require_root_if_needed
   [[ -x "${BIN_PATH}" ]] || die "找不到 rose 二进制: ${BIN_PATH}"
+  [[ -f "${CONFIG_FILE}" ]] || die "找不到配置文件: ${CONFIG_FILE}"
   "${BIN_PATH}" check -m standalone -c "${CONFIG_FILE}"
 }
 
 do_status() {
+  require_root_if_needed
   has_systemd || die "systemd 未运行。"
   systemctl status "${SERVICE_NAME}" --no-pager
 }
 
 do_logs() {
+  require_root_if_needed
   has_systemd || die "systemd 未运行。"
-  journalctl -u "${SERVICE_NAME}" -n 100 -f
+  journalctl -u "${SERVICE_NAME}" -n 100 -f || true
+}
+
+do_start() {
+  require_root_if_needed
+  [[ -x "${BIN_PATH}" ]] || die "找不到 rose 二进制: ${BIN_PATH}"
+  [[ -f "${CONFIG_FILE}" ]] || die "找不到配置文件: ${CONFIG_FILE}"
+  "${BIN_PATH}" check -m standalone -c "${CONFIG_FILE}"
+  has_systemd || die "systemd 未运行。"
+  if [[ ! -f "${SERVICE_FILE}" ]]; then
+    detect_run_account
+    setup_systemd_service
+  else
+    systemctl start "${SERVICE_NAME}"
+  fi
+  systemctl status "${SERVICE_NAME}" --no-pager -n 10
+}
+
+do_stop() {
+  require_root_if_needed
+  has_systemd || die "systemd 未运行。"
+  systemctl stop "${SERVICE_NAME}" >/dev/null 2>&1 || true
+  ok "已停止 ${SERVICE_NAME} 服务。"
 }
 
 do_restart() {
@@ -1653,6 +1998,9 @@ do_uninstall() {
   fi
   [[ -L "${SYMLINK_PATH}" ]] && rm -f "${SYMLINK_PATH}"
   [[ -L "${HELPER_SYMLINK}" ]] && rm -f "${HELPER_SYMLINK}"
+  if [[ -L "${BUD_SYMLINK}" ]] || { [[ -f "${BUD_SYMLINK}" ]] && grep -q 'Rose Bud' "${BUD_SYMLINK}" 2>/dev/null; }; then
+    rm -f "${BUD_SYMLINK}"
+  fi
   rm -f "${BIN_PATH}" "${HELPER_PATH}"
   if [[ "${PURGE}" -eq 1 ]]; then
     case "${INSTALL_DIR}" in
@@ -1667,21 +2015,223 @@ do_uninstall() {
   fi
 }
 
+menu_read_prompt() {
+  local prompt_msg="$1"
+  local out_var="$2"
+  local input=""
+  if [[ -t 0 ]]; then
+    if ! IFS= read -r -p "${prompt_msg}" input; then
+      return 1
+    fi
+  else
+    if ! IFS= read -r -p "${prompt_msg}" input </dev/tty; then
+      return 1
+    fi
+  fi
+  printf -v "${out_var}" '%s' "${input}"
+}
+
+LAST_RC=0
+run_isolated() {
+  set +e
+  (
+    set -e
+    trap cleanup EXIT
+    "$@"
+  )
+  LAST_RC=$?
+  set -e
+}
+
+do_menu() {
+  require_root_if_needed
+  has_interactive_tty || die "管理面板需要交互式终端 (TTY)；非交互环境请直接运行子命令（如 bud show、bud status、bud --help）。"
+
+  local choice="" _pause=""
+  while true; do
+    local core_status svc_status cfg_status users_status
+
+    if [[ -x "${BIN_PATH}" ]]; then
+      local ver
+      ver="$("${BIN_PATH}" --version 2>/dev/null | head -n 1 || echo "ok")"
+      core_status="${C_GREEN}已安装${C_RESET} (${ver})"
+    else
+      core_status="${C_RED}未安装${C_RESET}"
+    fi
+
+    if [[ "${NO_SYSTEMD}" -eq 0 ]] && has_systemd; then
+      if systemctl is-active --quiet "${SERVICE_NAME}" 2>/dev/null; then
+        svc_status="${C_GREEN}运行中 (active)${C_RESET}"
+      elif [[ -f "${SERVICE_FILE}" ]]; then
+        svc_status="${C_YELLOW}已停止 (inactive)${C_RESET}"
+      else
+        svc_status="${C_YELLOW}未创建服务单元${C_RESET}"
+      fi
+    else
+      svc_status="${C_YELLOW}未启用 systemd${C_RESET}"
+    fi
+
+    cfg_status="${C_YELLOW}未配置${C_RESET}"
+    if [[ -f "${CONFIG_FILE}" ]]; then
+      if [[ -f "${CLIENT_INFO_FILE}" ]]; then
+        local ci_app ci_host ci_port ci_hop ci_cc
+        ci_app="$(read_client_kv APPEARANCE || true)"
+        ci_host="$(read_client_kv HOST || true)"
+        ci_port="$(read_client_kv PORT || true)"
+        ci_hop="$(read_client_kv HOP_PORTS || true)"
+        ci_cc="$(read_client_kv CONGESTION || true)"
+        cfg_status="${ci_app:-bud} | ${ci_host:-?}:${ci_port:-?}"
+        [[ -n "${ci_hop}" ]] && cfg_status+=" (跳跃 ${ci_hop})"
+        [[ -n "${ci_cc}" ]] && cfg_status+=" | ${ci_cc}"
+      else
+        cfg_status="已存在 config.json"
+      fi
+    fi
+
+    users_status="0 位"
+    if [[ -f "${CONFIG_FILE}" ]]; then
+      local -a dash_users=()
+      local _u _k
+      while IFS=$'\t' read -r _u _k; do
+        [[ -n "${_u}" ]] && dash_users+=("${_u}")
+      done < <(list_bud_users_tsv || true)
+      if [[ "${#dash_users[@]}" -gt 0 ]]; then
+        local joined
+        joined="$(printf '%s, ' "${dash_users[@]}")"
+        joined="${joined%, }"
+        users_status="${#dash_users[@]} 位 (${joined})"
+      fi
+    fi
+
+    printf "\n%b====================================================================%b\n" "${C_CYAN}" "${C_RESET}"
+    printf "%b  Rose Bud 管理面板%b (%s)\n" "${C_BOLD}${C_CYAN}" "${C_RESET}" "${INSTALL_DIR}"
+    printf "%b--------------------------------------------------------------------%b\n" "${C_CYAN}" "${C_RESET}"
+    printf "  核心程序 : %b\n" "${core_status}"
+    printf "  运行状态 : %b\n" "${svc_status}"
+    printf "  节点配置 : %b\n" "${cfg_status}"
+    printf "  当前用户 : %s\n" "${users_status}"
+    printf "%b--------------------------------------------------------------------%b\n" "${C_CYAN}" "${C_RESET}"
+    printf "   1) 查看连接信息 / bud:// 分享链接与二维码\n"
+    printf "   2) 查看全部用户与专属分享链接\n"
+    printf "   3) 新增用户\n"
+    printf "   4) 删除用户\n"
+    printf "   5) 启动 / 重启 Bud 服务\n"
+    printf "   6) 停止 Bud 服务\n"
+    printf "   7) 查看服务状态与校验配置\n"
+    printf "   8) 查看实时运行日志 (Ctrl+C 返回菜单)\n"
+    printf "   9) 部署 / 重新配置 Bud 节点\n"
+    printf "  10) 更新 Rose 核心与 bud 管理脚本\n"
+    printf "  11) 删除配置文件与证书 (保留程序)\n"
+    printf "  12) 卸载 Rose Bud (可选保留或彻底清除)\n"
+    printf "   0) 退出管理面板\n"
+    printf "%b====================================================================%b\n" "${C_CYAN}" "${C_RESET}"
+
+    choice=""
+    if ! menu_read_prompt "请选择操作 [0-12]: " choice; then
+      printf "\n"
+      break
+    fi
+    choice="${choice//[[:space:]]/}"
+    [[ -n "${choice}" ]] || continue
+
+    LAST_RC=0
+    case "${choice}" in
+      0|q|Q|exit)
+        break
+        ;;
+      1)
+        run_isolated do_show
+        ;;
+      2)
+        run_isolated do_users
+        ;;
+      3)
+        ADD_USER_NAME=""
+        run_isolated do_add_user
+        ;;
+      4)
+        DEL_USER_NAME=""
+        run_isolated do_del_user
+        ;;
+      5)
+        if [[ "${NO_SYSTEMD}" -eq 0 ]] && has_systemd && systemctl is-active --quiet "${SERVICE_NAME}" 2>/dev/null; then
+          run_isolated do_restart
+        else
+          run_isolated do_start
+        fi
+        ;;
+      6)
+        run_isolated do_stop
+        ;;
+      7)
+        run_isolated do_check
+        if [[ "${LAST_RC}" -eq 0 && "${NO_SYSTEMD}" -eq 0 ]] && has_systemd; then
+          run_isolated do_status
+        fi
+        ;;
+      8)
+        trap ':' INT
+        run_isolated do_logs
+        trap - INT
+        ;;
+      9)
+        run_isolated do_reconfig
+        ;;
+      10)
+        run_isolated do_update
+        ;;
+      11)
+        run_isolated do_del_config
+        ;;
+      12)
+        local confirm_uninst=""
+        confirm_uninst="$(prompt_default "确认要卸载 Rose Bud 服务与程序吗? (y/n)" "n")"
+        if [[ "${confirm_uninst,,}" == y* ]]; then
+          run_isolated do_uninstall
+          if [[ "${LAST_RC}" -eq 0 ]] && ! [[ -x "${BIN_PATH}" ]]; then
+            break
+          fi
+        else
+          info "已取消卸载。"
+        fi
+        ;;
+      *)
+        warn "无效选项: ${choice}（请输入 0-12）"
+        ;;
+    esac
+
+    if [[ "${LAST_RC}" -ne 0 ]]; then
+      warn "操作未完成（退出码: ${LAST_RC}）。"
+    fi
+    if ! menu_read_prompt "按回车返回管理菜单..." _pause; then
+      printf "\n"
+      break
+    fi
+  done
+}
+
 main() {
+  ORIG_ARGS=("$@")
   parse_args "$@"
   case "${ACTION}" in
-    install|upgrade)         do_install ;;
-    show|link)               do_show ;;
-    add-user)                do_add_user ;;
-    del-user|rm-user)        do_del_user ;;
+    menu|manage|panel)                 do_menu ;;
+    install|upgrade)                   do_install ;;
+    update)                            do_update ;;
+    reconfig)                          do_reconfig ;;
+    show|link)                         do_show ;;
+    users|list-users)                  do_users ;;
+    add-user)                          do_add_user ;;
+    del-user|rm-user)                  do_del_user ;;
     del-config|rm-config|clean-config) do_del_config ;;
-    check)                   do_check ;;
-    status)                  do_status ;;
-    logs)                    do_logs ;;
-    restart)                 do_restart ;;
-    purge)                   PURGE=1; do_uninstall ;;
-    uninstall)               do_uninstall ;;
-    *)                       die "未知动作: ${ACTION}" ;;
+    check)                             do_check ;;
+    status)                            do_status ;;
+    start)                             do_start ;;
+    stop)                              do_stop ;;
+    logs)                              do_logs ;;
+    restart)                           do_restart ;;
+    purge)                             PURGE=1; do_uninstall ;;
+    uninstall)                         do_uninstall ;;
+    *)                                 die "未知动作: ${ACTION}" ;;
   esac
 }
 
