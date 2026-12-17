@@ -54,6 +54,7 @@ YES_MODE=0
 HAS_CLI_OPTIONS=0
 FORCE_CONFIG=0
 PURGE=0
+KEEP_CONFIG=0
 NO_ROOT=0
 NO_SYSTEMD=0
 NO_START=0
@@ -62,6 +63,7 @@ NO_SYSCTL=0
 SKIP_GLIBC_CHECK=0
 
 ADD_USER_NAME=""
+DEL_USER_NAME=""
 ADD_USER_SEND_MBPS=""
 
 TMP_DIR=""
@@ -126,11 +128,15 @@ Rose Bud 一键部署脚本（服务端 rose + FlClash 客户端配置生成）
   upgrade                  install 的别名（保留已有 config.json，除非传 --force-config）
   show | link              打印已生成的 bud:// 分享链接与 FlClash YAML 路径（含终端二维码）
   add-user <name>          向现有 config.json 新增一位 Bud 用户并输出其专属 bud:// 链接
+  del-user <name>          从 config.json 删除指定用户（别名 rm-user，至少保留 1 位用户）
+  del-config               停止服务并删除服务端与客户端配置文件/密钥（保留 rose 程序，
+                           别名 rm-config / clean-config）
   check                    使用 rose check 校验当前 config.json
   status                   查看 systemd 服务状态
   logs                     实时跟踪 rose 服务日志
   restart                  重启 rose 服务
-  uninstall                停止服务并移除 rose 二进制与 systemd 单元（--purge 连配置一并删除）
+  uninstall                停止服务并卸载 rose（交互下会询问是否删配置；加 --purge 直接全删）
+  purge                    彻底删除 rose 服务、二进制以及全部配置/证书（等价 uninstall --purge）
 
 部署选项:
   -y, --yes                非交互模式，直接使用参数或默认值完成部署
@@ -175,6 +181,7 @@ HTTP/3 外观 (--appearance h3) 选项:
   --no-sysctl              跳过 net.core.rmem_max / wmem_max 内核调优
   --skip-glibc-check       跳过 glibc >= 2.35 检查
   --purge                  配合 uninstall 使用，彻底删除安装目录与所有配置/证书
+  --keep-config            配合 uninstall 使用，跳过询问直接保留配置目录
   -h, --help               显示帮助
 
 示例:
@@ -192,18 +199,23 @@ HTTP/3 外观 (--appearance h3) 选项:
 
   # 5. 安装后管理（已注册 rose-bud 命令）
   sudo rose-bud add-user alice
-  sudo rose-bud show
+  sudo rose-bud del-user alice
+  sudo rose-bud del-config
+  sudo rose-bud purge
 EOF
 }
 
 parse_args() {
   if [[ $# -gt 0 ]]; then
     case "$1" in
-      install|upgrade|show|link|add-user|check|status|logs|restart|uninstall)
+      install|upgrade|show|link|add-user|del-user|rm-user|del-config|rm-config|clean-config|check|status|logs|restart|uninstall|purge)
         ACTION="$1"
         shift
         if [[ "${ACTION}" == "add-user" && $# -gt 0 && "$1" != -* ]]; then
           ADD_USER_NAME="$1"
+          shift
+        elif [[ ( "${ACTION}" == "del-user" || "${ACTION}" == "rm-user" ) && $# -gt 0 && "$1" != -* ]]; then
+          DEL_USER_NAME="$1"
           shift
         fi
         ;;
@@ -256,6 +268,7 @@ parse_args() {
       --no-sysctl) NO_SYSCTL=1; shift ;;
       --skip-glibc-check) SKIP_GLIBC_CHECK=1; shift ;;
       --purge) PURGE=1; shift ;;
+      --keep-config) KEEP_CONFIG=1; shift ;;
       -h|--help) usage; exit 0 ;;
       *) die "未知参数: $1（运行 --help 查看用法）" ;;
     esac
@@ -1237,14 +1250,16 @@ print_connection_summary() {
   printf "%b[后续常用管理命令]%b\n" "${C_YELLOW}" "${C_RESET}"
   if [[ "${NO_ROOT}" -eq 0 && -x "${HELPER_SYMLINK}" && "${INSTALL_DIR}" == "${DEFAULT_INSTALL_DIR}" ]]; then
     printf "  查看链接与节点信息 : sudo rose-bud show\n"
-    printf "  新增一位用户       : sudo rose-bud add-user alice\n"
-    printf "  查看服务状态/日志  : sudo rose-bud status | sudo rose-bud logs\n"
-    printf "  卸载               : sudo rose-bud uninstall\n"
+    printf "  新增 / 删除用户    : sudo rose-bud add-user alice | sudo rose-bud del-user alice\n"
+    printf "  清空配置 / 重配    : sudo rose-bud del-config && sudo rose-bud\n"
+    printf "  查看状态 / 日志    : sudo rose-bud status | sudo rose-bud logs\n"
+    printf "  卸载 / 彻底清除    : sudo rose-bud uninstall | sudo rose-bud purge\n"
   else
     local script_ref="${HELPER_PATH}"
     [[ -x "${script_ref}" ]] || script_ref="deploy-bud.sh"
     printf "  查看链接与节点信息 : bash %s show -d %s\n" "${script_ref}" "${INSTALL_DIR}"
-    printf "  新增一位用户       : bash %s add-user alice -d %s\n" "${script_ref}" "${INSTALL_DIR}"
+    printf "  新增 / 删除用户    : bash %s add-user alice -d %s | bash %s del-user alice -d %s\n" "${script_ref}" "${INSTALL_DIR}" "${script_ref}" "${INSTALL_DIR}"
+    printf "  清空配置 / 彻底卸载: bash %s del-config -d %s | bash %s purge -d %s\n" "${script_ref}" "${INSTALL_DIR}" "${script_ref}" "${INSTALL_DIR}"
     printf "  查看服务状态/日志  : sudo systemctl status %s | sudo journalctl -u %s -f\n" "${SERVICE_NAME}" "${SERVICE_NAME}"
   fi
   printf "%b====================================================================%b\n\n" "${C_GREEN}" "${C_RESET}"
@@ -1460,6 +1475,142 @@ do_add_user() {
   fi
 }
 
+do_del_user() {
+  require_root_if_needed
+  local helper_hint="sudo rose-bud"
+  [[ "${NO_ROOT}" -eq 1 ]] && helper_hint="bash ${HELPER_PATH}"
+  [[ -n "${DEL_USER_NAME}" ]] || die "请指定要删除的用户名，例如: ${helper_hint} del-user alice"
+  [[ -x "${BIN_PATH}" ]] || die "找不到 rose 二进制: ${BIN_PATH}"
+  [[ -f "${CONFIG_FILE}" ]] || die "找不到配置文件: ${CONFIG_FILE}"
+
+  TMP_DIR="$(mktemp -d)"
+  local new_cfg="${TMP_DIR}/config.json.deluser"
+  local target_esc rc=0
+  target_esc="$(json_escape "${DEL_USER_NAME}")"
+
+  awk -v target="${target_esc}" '
+    function extract_name(line,   s, i, n, ch, out) {
+      if (!match(line, /"name"[[:space:]]*:[[:space:]]*"/)) return ""
+      s = substr(line, RSTART + RLENGTH)
+      out = ""
+      n = length(s)
+      for (i = 1; i <= n; i++) {
+        ch = substr(s, i, 1)
+        if (ch == "\\") {
+          out = out ch substr(s, i + 1, 1)
+          i++
+        } else if (ch == "\"") {
+          return out
+        } else {
+          out = out ch
+        }
+      }
+      return ""
+    }
+    BEGIN { in_bud = 0; in_users = 0; k = 0; found = 0; done = 0; err_code = 0 }
+    /"type"[[:space:]]*:[[:space:]]*"bud"/ { in_bud = 1 }
+    {
+      if (in_bud && !in_users && $0 ~ /"users"[[:space:]]*:[[:space:]]*\[/) {
+        in_users = 1
+        print
+        next
+      }
+      if (in_users) {
+        if ($0 ~ /^[[:space:]]*\][[:space:]]*,?[[:space:]]*$/) {
+          if (!found) { err_code = 41; exit 41 }
+          if (k == 0) { err_code = 43; exit 43 }
+          for (i = 1; i <= k; i++) {
+            line = kept[i]
+            sub(/[[:space:]]*,?[[:space:]]*$/, "", line)
+            if (i < k) line = line ","
+            print line
+          }
+          print
+          in_users = 0
+          in_bud = 0
+          done = 1
+          next
+        }
+        if ($0 ~ /^[[:space:]]*$/) next
+        if (extract_name($0) == target) {
+          found = 1
+        } else {
+          kept[++k] = $0
+        }
+        next
+      }
+      print
+    }
+    END {
+      if (!done) exit (err_code ? err_code : 42)
+    }
+  ' "${CONFIG_FILE}" > "${new_cfg}" || rc=$?
+
+  if [[ "${rc}" -eq 41 ]]; then
+    die "用户 '${DEL_USER_NAME}' 不存在于 ${CONFIG_FILE}"
+  elif [[ "${rc}" -eq 43 ]]; then
+    die "至少需保留 1 位用户（${CONFIG_FILE} 当前仅剩 '${DEL_USER_NAME}'）。如需清空所有配置请运行 ${helper_hint} del-config，彻底卸载删除请运行 ${helper_hint} purge。"
+  elif [[ "${rc}" -ne 0 ]]; then
+    die "从 ${CONFIG_FILE} 删除用户 '${DEL_USER_NAME}' 失败。"
+  fi
+
+  "${BIN_PATH}" check -m standalone -c "${new_cfg}"
+  detect_run_account
+  install -m 0640 "${new_cfg}" "${CONFIG_FILE}.new"
+  if [[ "${NO_ROOT}" -eq 0 ]]; then
+    chown root:"${RUN_GROUP}" "${CONFIG_FILE}.new"
+  fi
+  mv -f "${CONFIG_FILE}.new" "${CONFIG_FILE}"
+  ok "已从 ${CONFIG_FILE} 删除用户 '${DEL_USER_NAME}' 并通过 rose check。"
+
+  if [[ -f "${CLIENT_INFO_FILE}" ]]; then
+    local info_tmp="${TMP_DIR}/client-info.tmp"
+    awk -v u="${DEL_USER_NAME}" '
+      $0 == ("# Added user: " u) { skip_next = 1; next }
+      $0 == ("# Share Link (" u "):") { skip_primary = 1; next }
+      skip_next && index($0, "SHARE_LINK_" u "=") == 1 { skip_next = 0; next }
+      skip_primary && index($0, "SHARE_LINK=") == 1 { skip_primary = 0; next }
+      { skip_next = 0; skip_primary = 0; print }
+    ' "${CLIENT_INFO_FILE}" > "${info_tmp}"
+    mv -f "${info_tmp}" "${CLIENT_INFO_FILE}"
+    chmod 0600 "${CLIENT_INFO_FILE}"
+  fi
+
+  if [[ "${NO_SYSTEMD}" -eq 0 && "${NO_ROOT}" -eq 0 ]] && has_systemd && systemctl is-active --quiet "${SERVICE_NAME}" 2>/dev/null; then
+    systemctl restart "${SERVICE_NAME}"
+    ok "已重启 ${SERVICE_NAME} 使配置生效。"
+  fi
+}
+
+do_del_config() {
+  require_root_if_needed
+  if [[ ! -f "${CONFIG_FILE}" && ! -f "${FLCLASH_YAML}" && ! -f "${CLIENT_INFO_FILE}" && ! -d "${DEFAULT_CERT_DIR}" && ! -d "${DEFAULT_SITE_DIR}" ]]; then
+    info "未发现可删除的配置文件或证书（${INSTALL_DIR}）。"
+    return 0
+  fi
+
+  if [[ "${YES_MODE}" -eq 0 ]] && has_interactive_tty; then
+    local ans
+    ans="$(prompt_default "确认删除 ${INSTALL_DIR} 下的服务端配置、客户端 YAML、分享链接与证书（保留 rose 程序）? (y/n)" "n")"
+    if [[ "${ans,,}" != y* ]]; then
+      info "已取消删除配置。"
+      return 0
+    fi
+  fi
+
+  if [[ "${NO_SYSTEMD}" -eq 0 && "${NO_ROOT}" -eq 0 ]] && has_systemd; then
+    if systemctl is-active --quiet "${SERVICE_NAME}" 2>/dev/null; then
+      systemctl stop "${SERVICE_NAME}" || true
+      info "已停止 ${SERVICE_NAME} 服务。"
+    fi
+  fi
+
+  rm -f "${CONFIG_FILE}" "${CONFIG_FILE}.new" "${FLCLASH_YAML}" "${CLIENT_INFO_FILE}"
+  rm -rf "${DEFAULT_CERT_DIR}" "${DEFAULT_SITE_DIR}"
+  ok "已清除 ${INSTALL_DIR} 下的所有配置文件、客户端配置与自签证书（rose 二进制与 rose-bud 命令已保留）。"
+  info "如需重新部署配置，运行: sudo rose-bud"
+}
+
 do_check() {
   [[ -x "${BIN_PATH}" ]] || die "找不到 rose 二进制: ${BIN_PATH}"
   "${BIN_PATH}" check -m standalone -c "${CONFIG_FILE}"
@@ -1484,6 +1635,14 @@ do_restart() {
 
 do_uninstall() {
   require_root_if_needed
+  if [[ "${PURGE}" -eq 0 && "${KEEP_CONFIG}" -eq 0 && "${YES_MODE}" -eq 0 ]] && has_interactive_tty; then
+    if [[ -d "${INSTALL_DIR}" ]]; then
+      local ans
+      ans="$(prompt_default "是否同时彻底删除 ${INSTALL_DIR} 下的所有配置文件、客户端配置与证书? (y/n)" "n")"
+      [[ "${ans,,}" == y* ]] && PURGE=1
+    fi
+  fi
+
   if [[ "${NO_SYSTEMD}" -eq 0 ]] && has_systemd; then
     systemctl stop "${SERVICE_NAME}" >/dev/null 2>&1 || true
     systemctl disable "${SERVICE_NAME}" >/dev/null 2>&1 || true
@@ -1504,22 +1663,25 @@ do_uninstall() {
     rm -rf "${INSTALL_DIR}"
     ok "已彻底删除 Rose 与全部配置: ${INSTALL_DIR}"
   else
-    ok "已卸载 rose 服务与二进制（配置保留在 ${INSTALL_DIR}，加 --purge 可彻底清理）。"
+    ok "已卸载 rose 服务与二进制（配置保留在 ${INSTALL_DIR}，如需删除可运行 rm -rf ${INSTALL_DIR} 或下次使用 purge）。"
   fi
 }
 
 main() {
   parse_args "$@"
   case "${ACTION}" in
-    install|upgrade) do_install ;;
-    show|link)       do_show ;;
-    add-user)        do_add_user ;;
-    check)           do_check ;;
-    status)          do_status ;;
-    logs)            do_logs ;;
-    restart)         do_restart ;;
-    uninstall)       do_uninstall ;;
-    *)               die "未知动作: ${ACTION}" ;;
+    install|upgrade)         do_install ;;
+    show|link)               do_show ;;
+    add-user)                do_add_user ;;
+    del-user|rm-user)        do_del_user ;;
+    del-config|rm-config|clean-config) do_del_config ;;
+    check)                   do_check ;;
+    status)                  do_status ;;
+    logs)                    do_logs ;;
+    restart)                 do_restart ;;
+    purge)                   PURGE=1; do_uninstall ;;
+    uninstall)               do_uninstall ;;
+    *)                       die "未知动作: ${ACTION}" ;;
   esac
 }
 
