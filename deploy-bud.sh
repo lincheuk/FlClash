@@ -32,7 +32,7 @@ LISTEN_IP="${BUD_LISTEN_IP:-}"
 PUBLIC_HOST="${BUD_HOST:-}"
 PORT="${BUD_PORT:-443}"
 HOP_PORTS="${BUD_HOP_PORTS:-20000-20015}"
-CONGESTION="${BUD_CC:-bbr}"
+CONGESTION="${BUD_CC:-auto}"
 UP_MBPS="${BUD_UP_MBPS:-}"
 DOWN_MBPS="${BUD_DOWN_MBPS:-}"
 QUIC_POLICY="${BUD_QUIC:-auto}"
@@ -67,6 +67,7 @@ SKIP_GLIBC_CHECK=0
 
 ADD_USER_NAME=""
 DEL_USER_NAME=""
+SET_CC_MODE=""
 ADD_USER_SEND_MBPS=""
 ORIG_ARGS=()
 
@@ -135,6 +136,8 @@ Rose Bud 一键部署与管理脚本（服务端 rose + FlClash 客户端配置�
   upgrade                  install 的别名（保留已有 config.json，除非传 --force-config）
   update                   更新 rose 服务端二进制与 bud 管理脚本（保留配置）
   reconfig                 交互式或按参数重新生成密钥与 config.json
+  set-cc MODE              原地切换拥塞控制（auto/bbr/cubic），保留密钥与分享链接，
+                           旧链接无需重新导入
   show | link              打印已生成的 bud:// 分享链接与 FlClash YAML 路径（含终端二维码）
   users | list-users       列出所有已配置用户及其专属 bud:// 分享链接
   add-user [name]          向现有 config.json 新增一位 Bud 用户并输出其专属 bud:// 链接
@@ -158,7 +161,9 @@ Rose Bud 一键部署与管理脚本（服务端 rose + FlClash 客户端配置�
   -p, --port PORT          主监听 UDP 端口（h3 模式同时作 HTTPS TCP 回落端口，默认 443）
   --listen IP              绑定地址（默认 0.0.0.0，公网为纯 IPv6 时默认 ::）
   --hop-ports PORTS        stealth 附加跳跃端口/范围（默认 20000-20015；传 off 关闭）
-  --cc MODE                拥塞控制: bbr（默认）、brutal 或 cubic
+  --cc MODE                拥塞控制: auto（默认，网络干净时用 bbr 不限速；客户端测到
+                           下行丢包时声明速率，服务端改为不因丢包降速；旧客户端为 bbr）、
+                           bbr、brutal（固定速率）或 cubic
   --up-mbps N              Brutal 上行带宽（Mbps，默认在 brutal 下为 50）
   --down-mbps N            Brutal 下行带宽（Mbps，默认在 brutal 下为 100）
   --quic POLICY            隧道内 443 UDP/QUIC 策略: auto（默认）、block 或 tunnel
@@ -210,6 +215,7 @@ HTTP/3 外观 (--appearance h3) 选项:
   bud add-user alice        # 新增用户
   bud del-user alice        # 删除用户
   bud reconfig              # 重新配置节点
+  bud set-cc auto           # 切换为自适应满速模式（保留密钥与链接）
   bud update                # 更新 rose 核心与 bud 管理脚本
   bud del-config            # 清理配置与证书（保留程序）
   bud purge                 # 彻底卸载
@@ -219,7 +225,7 @@ EOF
 parse_args() {
   if [[ $# -gt 0 ]]; then
     case "$1" in
-      menu|manage|panel|install|upgrade|update|reconfig|show|link|users|list-users|add-user|del-user|rm-user|del-config|rm-config|clean-config|check|status|start|stop|logs|restart|uninstall|purge)
+      menu|manage|panel|install|upgrade|update|reconfig|set-cc|show|link|users|list-users|add-user|del-user|rm-user|del-config|rm-config|clean-config|check|status|start|stop|logs|restart|uninstall|purge)
         ACTION="$1"
         shift
         if [[ "${ACTION}" == "add-user" && $# -gt 0 && "$1" != -* ]]; then
@@ -227,6 +233,9 @@ parse_args() {
           shift
         elif [[ ( "${ACTION}" == "del-user" || "${ACTION}" == "rm-user" ) && $# -gt 0 && "$1" != -* ]]; then
           DEL_USER_NAME="$1"
+          shift
+        elif [[ "${ACTION}" == "set-cc" && $# -gt 0 && "$1" != -* ]]; then
+          SET_CC_MODE="${1,,}"
           shift
         fi
         ;;
@@ -449,9 +458,9 @@ run_interactive_wizard() {
     AUTH_PATH="${ap}"
   fi
 
-  printf "\n拥塞控制算法: 1) bbr (默认平滑)  2) brutal (固定带宽抢占)  3) cubic\n"
+  printf "\n拥塞控制算法: 1) auto (默认，自适应满速，抗丢包)  2) brutal (固定带宽抢占)  3) cubic  4) bbr\n"
   local cc_choice
-  cc_choice="$(prompt_default "输入编号或名称" "bbr")"
+  cc_choice="$(prompt_default "输入编号或名称" "auto")"
   case "${cc_choice,,}" in
     2|brutal)
       CONGESTION="brutal"
@@ -461,8 +470,11 @@ run_interactive_wizard() {
     3|cubic)
       CONGESTION="cubic"
       ;;
-    *)
+    4|bbr)
       CONGESTION="bbr"
+      ;;
+    *)
+      CONGESTION="auto"
       ;;
   esac
 
@@ -722,8 +734,8 @@ validate_install_options() {
   is_valid_port "${PORT}" || die "无效的 --port '${PORT}'（范围 1..65535）"
 
   case "${CONGESTION}" in
-    bbr|cubic|brutal) ;;
-    *) die "无效的 --cc '${CONGESTION}'，仅支持 bbr、cubic 或 brutal" ;;
+    auto|bbr|cubic|brutal) ;;
+    *) die "无效的 --cc '${CONGESTION}'，仅支持 auto、bbr、cubic 或 brutal" ;;
   esac
 
   case "${QUIC_POLICY}" in
@@ -741,6 +753,10 @@ validate_install_options() {
   if [[ "${CONGESTION}" == "brutal" ]]; then
     UP_MBPS="${UP_MBPS:-50}"
     DOWN_MBPS="${DOWN_MBPS:-100}"
+  elif [[ "${CONGESTION}" == "auto" ]]; then
+    # auto: no caps on either side; the client learns and declares its receive rate.
+    UP_MBPS=""
+    DOWN_MBPS=""
   fi
   if [[ -n "${UP_MBPS}" ]]; then
     is_valid_mbps "${UP_MBPS}" || die "--up-mbps 必须 >= 0.525（当前: ${UP_MBPS}）"
@@ -882,6 +898,24 @@ parse_keygen_output() {
   [[ -n "${SERVER_PRIV_KEY}" && -n "${SERVER_PUB_KEY}" && -n "${USER_KEY}" ]] || die "rose bud keygen 输出异常: ${keygen_out}"
 }
 
+# The controller a client sends with for a server mode: auto is server-side Brutal at the
+# rate a client declares once it sees its downlink lose packets; the client sends with BBR.
+client_cc() {
+  case "$1" in
+    auto|"") printf 'bbr' ;;
+    *) printf '%s' "$1" ;;
+  esac
+}
+
+# The controller the server runs: auto is Brutal without caps (clients that declare no rate
+# still get BBR from it).
+server_cc() {
+  case "$1" in
+    auto) printf 'brutal' ;;
+    *) printf '%s' "$1" ;;
+  esac
+}
+
 build_bud_share_link() {
   local host_url="$1" port="$2" hop_ports="$3" server_pub="$4" user_key="$5"
   local appearance="$6" cc="$7" up_mbps="$8" down_mbps="$9" quic="${10}"
@@ -902,7 +936,7 @@ build_bud_share_link() {
     params+="&zero-rtt=1"
   fi
 
-  params+="&cc=${cc}"
+  params+="&cc=$(client_cc "${cc}")"
   if [[ -n "${up_mbps}" ]]; then
     params+="&up=$(url_encode "${up_mbps}Mbps")"
   fi
@@ -989,7 +1023,7 @@ write_rose_server_config() {
       "users": [
         { "name": "${uname_esc}", "key": "${ukey_esc}" }
       ],
-      "congestion": "${CONGESTION}",${extra_json}
+      "congestion": "$(server_cc "${CONGESTION}")",${extra_json}
       "idle_timeout_secs": 180,
       "udp": true,
       "quic": "${QUIC_POLICY}"
@@ -1036,7 +1070,7 @@ EOF
     else
       printf '    zero-rtt: true\n'
     fi
-    printf '    congestion-controller: %s\n' "${CONGESTION}"
+    printf '    congestion-controller: %s\n' "$(client_cc "${CONGESTION}")"
     [[ -n "${UP_MBPS}" ]] && printf '    up: "%sMbps"\n' "${UP_MBPS}"
     [[ -n "${DOWN_MBPS}" ]] && printf '    down: "%sMbps"\n' "${DOWN_MBPS}"
     [[ -n "${CLIENT_CIPHER}" ]] && printf '    cipher: %s\n' "${CLIENT_CIPHER}"
@@ -1424,6 +1458,41 @@ do_reconfig() {
     SKIP_BINARY_INSTALL=1
   fi
   do_install
+}
+
+do_set_cc() {
+  require_root_if_needed
+  [[ -f "${CONFIG_FILE}" ]] || die "未找到 ${CONFIG_FILE}，请先运行 bud install。"
+  local mode="${SET_CC_MODE:-${CONGESTION}}"
+  case "${mode}" in
+    auto|bbr|cubic) ;;
+    brutal) die "brutal 需要固定速率，请用: bud reconfig --cc brutal --up-mbps N --down-mbps N" ;;
+    *) die "无效的模式 '${mode}'，仅支持 auto、bbr 或 cubic" ;;
+  esac
+  local srv tmp
+  srv="$(server_cc "${mode}")"
+  tmp="$(mktemp)"
+  # The bud inbound's controller, and no rate caps (auto/bbr/cubic have none).
+  sed -E -e "s/(\"congestion\"[[:space:]]*:[[:space:]]*\")[a-z]+(\")/\1${srv}\2/" \
+    -e '/"max_send_mbps"[[:space:]]*:/d' -e '/"recv_mbps"[[:space:]]*:/d' \
+    "${CONFIG_FILE}" > "${tmp}"
+  if [[ -x "${BIN_PATH}" ]] && ! "${BIN_PATH}" check -m standalone -c "${tmp}" >/dev/null 2>&1; then
+    rm -f "${tmp}"
+    die "生成的配置未通过 rose check，未做任何修改。"
+  fi
+  cat "${tmp}" > "${CONFIG_FILE}"
+  rm -f "${tmp}"
+  if [[ -f "${CLIENT_INFO_FILE}" ]]; then
+    sed -i -E -e "s/^CONGESTION=.*/CONGESTION=${mode}/" -e 's/^UP_MBPS=.*/UP_MBPS=/' \
+      -e 's/^DOWN_MBPS=.*/DOWN_MBPS=/' "${CLIENT_INFO_FILE}"
+  fi
+  if has_systemd && systemctl is-enabled "${SERVICE_NAME}" >/dev/null 2>&1; then
+    systemctl restart "${SERVICE_NAME}"
+  fi
+  info "拥塞控制已切换为 ${mode}（服务端: ${srv}），密钥与分享链接不变，客户端无需重新导入。"
+  if [[ "${mode}" == "auto" ]]; then
+    info "auto 需要 FlClash v0.9.7-pre.3 及以上：网络干净时仍为 bbr 不限速；客户端测到下行丢包时声明速率，服务端按此发送、不因丢包降速。"
+  fi
 }
 
 do_update() {
@@ -2218,6 +2287,7 @@ main() {
     install|upgrade)                   do_install ;;
     update)                            do_update ;;
     reconfig)                          do_reconfig ;;
+    set-cc)                            do_set_cc ;;
     show|link)                         do_show ;;
     users|list-users)                  do_users ;;
     add-user)                          do_add_user ;;
