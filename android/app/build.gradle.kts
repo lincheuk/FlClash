@@ -47,6 +47,11 @@ android {
                 storePassword = releaseStorePassword
                 keyAlias = releaseKeyAlias
                 keyPassword = releaseKeyPassword
+                // Some OEM installers (ColorOS, MIUI) reject an APK whose
+                // META-INF carries no JAR signature, so sign with every scheme.
+                enableV1Signing = true
+                enableV2Signing = true
+                enableV3Signing = true
             }
         }
     }
